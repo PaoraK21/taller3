@@ -1,0 +1,1214 @@
+# Guía completa del proyecto: API CRUD con Azure SQL, Docker, ACR y ACI
+
+## Objetivo del proyecto
+
+El objetivo del taller fue construir una aplicación sencilla que cumpliera con estos puntos:
+
+```txt
+1. Seleccionar una base de datos SQL y crear una base de datos.
+2. Crear un contenedor que haga operaciones CRUD sobre esa base de datos.
+3. Ejecutar el contenedor en ACI o App Service, usando una imagen almacenada en Azure Container Registry.
+```
+
+Para este proyecto se utilizó la siguiente arquitectura:
+
+```txt
+Azure SQL Database
+        ↑
+        |
+API CRUD en Python con FastAPI
+        ↑
+        |
+Contenedor Docker
+        ↑
+        |
+Azure Container Registry, ACR
+        ↑
+        |
+Azure Container Instances, ACI
+```
+
+La aplicación permite gestionar estudiantes mediante operaciones CRUD:
+
+```txt
+CREATE  → Crear estudiante
+READ    → Consultar estudiantes
+UPDATE  → Actualizar estudiante
+DELETE  → Eliminar estudiante
+```
+
+---
+
+# 1. Tecnologías utilizadas
+
+Para desarrollar el proyecto se utilizaron:
+
+```txt
+Azure SQL Database: base de datos en la nube.
+Python: lenguaje de programación de la API.
+FastAPI: framework para crear la API CRUD.
+pyodbc: librería para conectar Python con SQL Server.
+Docker: herramienta para crear el contenedor.
+Azure Container Registry, ACR: servicio para guardar la imagen Docker.
+Azure Container Instances, ACI: servicio para ejecutar el contenedor en Azure.
+Azure CLI: herramienta de comandos para administrar recursos de Azure.
+```
+
+---
+
+# 2. Creación de la base de datos en Azure SQL
+
+Primero se creó una base de datos SQL en Azure.
+
+Desde el portal de Azure se buscó:
+
+```txt
+SQL databases
+```
+
+Dentro del menu de cracion de base de datos se creo un resource group y un servidor:
+
+```txt
+Resource Group: taller3-rg
+```
+
+También se creó o seleccionó un servidor SQL. El servidor es necesario porque Azure SQL Database necesita estar asociado a un servidor lógico.
+
+Para crear el servidor se usaron los pasos detallados e la guia de Jimena:
+https://chatgpt.com/s/t_69f7af0f0bf08191a37c2bcbf43482f6
+
+Durante la configuración de red se seleccionó:
+
+```txt
+Connectivity method: Public endpoint
+Connection policy: Default
+```
+
+Esto permitió que la API pudiera conectarse a la base de datos desde la computadora local y posteriormente desde Azure Container Instances.
+
+También fue importante activar o configurar:
+
+```txt
+Allow Azure services and resources to access this server: Yes
+Add current client IP address: Yes
+```
+
+La primera opción permite que recursos de Azure, como ACI, puedan conectarse a la base de datos.
+La segunda permite que la computadora local pueda conectarse durante las pruebas.
+
+---
+
+# 3. Creación de la tabla `Estudiantes`
+
+Una vez creada la base de datos, se usó el **Query Editor** de Azure SQL (se encuentra en la pagina de azure) para crear la tabla principal del proyecto.
+
+```sql
+CREATE TABLE Estudiantes (
+    id INT PRIMARY KEY IDENTITY(1,1),
+    nombre NVARCHAR(100),
+    carrera NVARCHAR(100)
+);
+```
+
+Esta tabla tiene tres campos:
+
+```txt
+id: identificador único autoincremental.
+nombre: nombre del estudiante.
+carrera: carrera del estudiante.
+```
+
+También se podían insertar registros de prueba en query editor:
+
+```sql
+INSERT INTO Estudiantes (nombre, carrera)
+VALUES 
+('Juan Pérez', 'Ingeniería de Software'),
+('María González', 'Sistemas de Información'),
+('Carlos Ramírez', 'Ciberseguridad');
+```
+
+Y verificar la información con:
+
+```sql
+SELECT * FROM Estudiantes;
+```
+
+---
+
+# 4. Creación del proyecto local
+
+En la computadora se creó una carpeta para el proyecto (esta carpeta se puede hacer con el explorador de documentos normal de windows en caso de que crear la carpeta con cmd se dificil. Para crear documentos se recomienda usar visual studio code):
+
+```powershell
+mkdir crud-estudiantes-azure
+cd crud-estudiantes-azure
+```
+
+Dentro de esa carpeta se organizaron estos archivos:
+
+```txt
+crud-estudiantes-azure/
+│
+├── main.py
+├── requirements.txt
+├── .env
+├── Dockerfile
+└── .dockerignore
+```
+
+---
+
+# 5. Archivo `requirements.txt`
+
+El archivo `requirements.txt` contiene las librerías necesarias para ejecutar la API:
+
+```txt
+fastapi
+uvicorn
+pyodbc
+python-dotenv
+pydantic
+```
+
+Estas librerías permiten:
+
+```txt
+fastapi: crear la API.
+uvicorn: ejecutar el servidor local.
+pyodbc: conectarse a Azure SQL.
+python-dotenv: leer variables desde el archivo .env.
+pydantic: validar los datos recibidos por la API.
+```
+
+---
+
+# 6. Archivo `.env`
+
+El archivo `.env` contiene los datos de conexión a la base de datos.
+
+Ejemplo:
+
+```env
+DB_SERVER=tu-servidor.database.windows.net
+DB_NAME=tu-base-de-datos
+DB_USER=tu-usuario
+DB_PASSWORD=tu-password
+```
+
+Este archivo es importante porque permite separar las credenciales del código.
+
+Reglas importantes:
+
+```txt
+No usar comillas.
+No poner espacios alrededor del signo igual.
+El servidor debe terminar en .database.windows.net.
+El nombre de la base debe coincidir exactamente con el de Azure SQL.
+```
+
+Ejemplo correcto:
+
+```env
+DB_SERVER=sqlserverestudiantes.database.windows.net
+DB_NAME=bdestudiantes
+DB_USER=sqladmin
+DB_PASSWORD=TuPassword123!
+```
+
+---
+
+# 7. Código principal de la API: `main.py`
+
+El archivo `main.py` contiene la API CRUD.
+
+```python
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
+import pyodbc
+import os
+from dotenv import load_dotenv
+
+load_dotenv()
+
+app = FastAPI(title="CRUD de Estudiantes con Azure SQL")
+
+
+class Estudiante(BaseModel):
+    nombre: str
+    carrera: str
+
+
+def get_connection():
+    server = os.getenv("DB_SERVER")
+    database = os.getenv("DB_NAME")
+    username = os.getenv("DB_USER")
+    password = os.getenv("DB_PASSWORD")
+
+    connection_string = (
+        "DRIVER={ODBC Driver 18 for SQL Server};"
+        f"SERVER={server};"
+        f"DATABASE={database};"
+        f"UID={username};"
+        f"PWD={password};"
+        "Encrypt=yes;"
+        "TrustServerCertificate=no;"
+        "Connection Timeout=30;"
+    )
+
+    return pyodbc.connect(connection_string)
+
+
+@app.get("/")
+def home():
+    return {
+        "message": "API CRUD de Estudiantes funcionando correctamente"
+    }
+
+
+@app.get("/estudiantes")
+def obtener_estudiantes():
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    cursor.execute("SELECT id, nombre, carrera FROM Estudiantes")
+    rows = cursor.fetchall()
+
+    estudiantes = []
+
+    for row in rows:
+        estudiantes.append({
+            "id": row.id,
+            "nombre": row.nombre,
+            "carrera": row.carrera
+        })
+
+    conn.close()
+    return estudiantes
+
+
+@app.get("/estudiantes/{estudiante_id}")
+def obtener_estudiante(estudiante_id: int):
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    cursor.execute(
+        "SELECT id, nombre, carrera FROM Estudiantes WHERE id = ?",
+        estudiante_id
+    )
+
+    row = cursor.fetchone()
+    conn.close()
+
+    if not row:
+        raise HTTPException(status_code=404, detail="Estudiante no encontrado")
+
+    return {
+        "id": row.id,
+        "nombre": row.nombre,
+        "carrera": row.carrera
+    }
+
+
+@app.post("/estudiantes")
+def crear_estudiante(estudiante: Estudiante):
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    cursor.execute(
+        """
+        INSERT INTO Estudiantes (nombre, carrera)
+        VALUES (?, ?)
+        """,
+        estudiante.nombre,
+        estudiante.carrera
+    )
+
+    conn.commit()
+    conn.close()
+
+    return {
+        "message": "Estudiante creado correctamente"
+    }
+
+
+@app.put("/estudiantes/{estudiante_id}")
+def actualizar_estudiante(estudiante_id: int, estudiante: Estudiante):
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    cursor.execute(
+        """
+        UPDATE Estudiantes
+        SET nombre = ?, carrera = ?
+        WHERE id = ?
+        """,
+        estudiante.nombre,
+        estudiante.carrera,
+        estudiante_id
+    )
+
+    if cursor.rowcount == 0:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Estudiante no encontrado")
+
+    conn.commit()
+    conn.close()
+
+    return {
+        "message": "Estudiante actualizado correctamente"
+    }
+
+
+@app.delete("/estudiantes/{estudiante_id}")
+def eliminar_estudiante(estudiante_id: int):
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    cursor.execute(
+        "DELETE FROM Estudiantes WHERE id = ?",
+        estudiante_id
+    )
+
+    if cursor.rowcount == 0:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Estudiante no encontrado")
+
+    conn.commit()
+    conn.close()
+
+    return {
+        "message": "Estudiante eliminado correctamente"
+    }
+```
+
+---
+
+# 8. Pruebas locales con FastAPI
+
+Antes de usar Docker o Azure CLI, se probó la API localmente.
+
+Primero usas 'cd' en el cmd para entrar a la carpeta del proyecto.
+
+Luego se instalaron las dependencias:
+
+```powershell
+pip install -r requirements.txt
+```
+
+Luego se ejecutó la API:
+
+```powershell
+uvicorn main:app --reload
+```
+
+En el navegador se abrió (este link solo muestra que el archivo .py esta funcionando):
+
+```txt
+http://127.0.0.1:8000
+```
+
+La API respondió:
+
+```json
+{
+  "message": "API CRUD de Estudiantes funcionando correctamente"
+}
+```
+
+Después se abrió la documentación automática de FastAPI (este link si muestra una pantalla donde puedes interactuar con las funciones CRUD):
+
+```txt
+http://127.0.0.1:8000/docs
+```
+
+Desde ahí se probaron los endpoints:
+
+```txt
+GET /estudiantes
+POST /estudiantes
+GET /estudiantes/{id}
+PUT /estudiantes/{id}
+DELETE /estudiantes/{id}
+```
+
+---
+
+# 9. Problema encontrado: `Internal Server Error`
+
+Al inicio, al probar `POST /estudiantes`, apareció:
+
+```txt
+Internal Server Error
+```
+
+Esto indicaba que FastAPI estaba corriendo, pero había un problema al conectar o insertar en la base de datos.
+
+Para diagnosticarlo se revisó la terminal donde corría Uvicorn.
+
+El error importante fue:
+
+```txt
+pyodbc.InterfaceError: ('IM002', '[IM002] [Microsoft][ODBC Driver Manager] Data source name not found and no default driver specified')
+```
+
+Este error significaba que la computadora no tenía instalado el driver necesario:
+
+```txt
+ODBC Driver 18 for SQL Server
+```
+
+La solución fue instalar el driver ODBC de Microsoft para SQL Server. Descarga:
+https://learn.microsoft.com/en-us/sql/connect/odbc/download-odbc-driver-for-sql-server?view=sql-server-ver17
+
+Luego se verificó con:
+
+```powershell
+Get-OdbcDriver | Where-Object {$_.Name -like "*SQL Server*"}
+```
+
+Una vez instalado el driver, la API pudo conectarse correctamente a Azure SQL.
+
+---
+
+# 10. Verificación del CRUD local
+
+Después de corregir el problema del driver, se logró:
+
+```txt
+Crear estudiantes desde FastAPI.
+Ver estudiantes desde el navegador.
+Ver los mismos registros en Azure SQL Query Editor.
+```
+
+Esto confirmó que la API local estaba conectada correctamente a la base de datos de Azure.
+
+---
+
+# 11. Creación del archivo `Dockerfile`
+
+Después de probar la API localmente, se creó el archivo `Dockerfile`.
+
+En Windows, fue importante guardarlo exactamente como:
+
+```txt
+Dockerfile
+```
+
+sin extensión `.txt`.
+
+Una forma segura de crearlo fue con PowerShell:
+
+```powershell
+New-Item -Name Dockerfile -ItemType File
+code Dockerfile
+```
+
+Contenido del `Dockerfile`:
+
+```dockerfile
+FROM python:3.11-slim
+
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y \
+    curl \
+    gnupg \
+    unixodbc \
+    unixodbc-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN curl -sSL https://packages.microsoft.com/keys/microsoft.asc | gpg --dearmor > /usr/share/keyrings/microsoft-prod.gpg \
+    && echo "deb [arch=amd64 signed-by=/usr/share/keyrings/microsoft-prod.gpg] https://packages.microsoft.com/debian/12/prod bookworm main" > /etc/apt/sources.list.d/mssql-release.list
+
+RUN apt-get update \
+    && ACCEPT_EULA=Y apt-get install -y msodbcsql18 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY requirements.txt .
+
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY . .
+
+EXPOSE 8000
+
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
+```
+
+Este archivo hace lo siguiente:
+
+```txt
+1. Usa una imagen base de Python.
+2. Instala herramientas necesarias en Linux.
+3. Instala el ODBC Driver 18 para SQL Server.
+4. Copia el archivo requirements.txt.
+5. Instala las librerías de Python.
+6. Copia el resto del proyecto.
+7. Expone el puerto 8000.
+8. Ejecuta FastAPI con Uvicorn.
+```
+
+---
+
+# 12. Archivo `.dockerignore`
+
+También se creó un archivo `.dockerignore` para evitar copiar archivos innecesarios dentro de la imagen.
+
+```txt
+__pycache__/
+*.pyc
+.env
+.venv/
+venv/
+.git/
+```
+
+Aunque `.env` no se copia a la imagen, se pasa al contenedor usando `--env-file`.
+
+---
+
+# 13. Construcción de la imagen Docker
+
+Con Docker Desktop abierto, se ejecutó:
+
+```powershell
+docker build -t crud-estudiantes-api .
+```
+
+El punto final es importante porque indica que Docker debe construir la imagen usando los archivos de la carpeta actual.
+
+Luego se verificó la imagen con:
+
+```powershell
+docker images
+```
+
+---
+
+# 14. Prueba local del contenedor Docker
+
+Se ejecutó el contenedor localmente con:
+
+```powershell
+docker run -p 8001:8000 --env-file .env crud-estudiantes-api
+```
+
+Se usó `8001:8000` porque el puerto 8000 local podía estar ocupado.
+
+Esto significa:
+
+```txt
+8001: puerto de la computadora
+8000: puerto interno del contenedor
+```
+
+Luego se abrió:
+
+```txt
+http://localhost:8001
+```
+
+y también:
+
+```txt
+http://localhost:8001/docs
+```
+
+Se confirmó que el contenedor podía conectarse a Azure SQL y hacer CRUD.
+
+---
+
+# 15. Aclaración sobre `0.0.0.0`
+
+Durante la prueba apareció la dirección:
+
+```txt
+http://0.0.0.0:8000
+```
+
+Esa dirección no se debe abrir directamente en el navegador.
+
+`0.0.0.0` significa que el servidor está escuchando dentro del contenedor en todas las interfaces disponibles.
+
+Para probar desde el navegador se usa:
+
+```txt
+http://localhost:8001
+```
+
+o:
+
+```txt
+http://127.0.0.1:8001
+```
+
+---
+
+# 16. Instalación y uso de Azure CLI
+
+Para continuar con Azure desde la terminal se instaló Azure CLI.
+
+Luego se inició sesión con:
+
+```powershell
+az login
+```
+
+Y se verificó la cuenta con (al usar este comando, si tienes cuenta estudiantil de azure, la vas a poder ver junto con un ID:
+
+```powershell
+az account show --output table
+```
+
+También se verificó el grupo de recursos:
+
+```powershell
+az group list --output table
+```
+
+El grupo usado fue:
+
+```txt
+taller3-rg
+```
+
+---
+
+# 17. Creación de Azure Container Registry, ACR
+
+ACR se usa para guardar la imagen Docker en Azure.
+
+Se intentó crear con:
+
+```powershell
+az acr create --resource-group taller3-rg --name acrestudiantespaola123 --sku Basic
+```
+
+Al inicio apareció un error:
+
+```txt
+MissingSubscriptionRegistration
+The subscription is not registered to use namespace 'Microsoft.ContainerRegistry'
+```
+
+Esto significaba que la suscripción no tenía registrado el proveedor de recursos para ACR.
+
+Se solucionó registrando el proveedor y esperando 10 minutos, hay que esperar a que este registro se complete para continuar:
+
+```powershell
+az provider register --namespace Microsoft.ContainerRegistry
+```
+
+Luego se verificó con:
+
+```powershell
+az provider show --namespace Microsoft.ContainerRegistry --query "registrationState" --output tsv
+```
+
+Cuando el estado cambió a:
+
+```txt
+Registered
+```
+
+se volvió a crear el ACR y funcionó correctamente.
+
+El ACR creado fue:
+
+```txt
+Name: acrestudiantespaola123
+Login server: acrestudiantespaola123.azurecr.io
+Resource Group: taller3-rg
+Location: centralus
+```
+
+---
+
+# 18. Subida de la imagen Docker a ACR
+
+Primero se hizo login en ACR:
+
+```powershell
+az acr login --name acrestudiantespaola123
+```
+
+Luego se etiquetó la imagen local:
+
+```powershell
+docker tag crud-estudiantes-api acrestudiantespaola123.azurecr.io/crud-estudiantes-api:v1
+```
+
+Después se subió la imagen:
+
+```powershell
+docker push acrestudiantespaola123.azurecr.io/crud-estudiantes-api:v1
+```
+
+Para verificar que la imagen quedó guardada:
+
+```powershell
+az acr repository list --name acrestudiantespaola123 --output table
+```
+
+Y para ver el tag:
+
+```powershell
+az acr repository show-tags `
+  --name acrestudiantespaola123 `
+  --repository crud-estudiantes-api `
+  --output table
+```
+
+La imagen final fue:
+
+```txt
+acrestudiantespaola123.azurecr.io/crud-estudiantes-api:v1
+```
+
+---
+
+# 19. Ver la imagen desde Azure Portal
+
+Desde Azure Portal se puede ver la imagen así:
+
+```txt
+Azure Portal
+→ Container registries
+→ acrestudiantespaola123
+→ Repositories
+→ crud-estudiantes-api
+→ v1
+```
+
+También se puede entrar desde el grupo de recursos:
+
+```txt
+Resource groups
+→ taller3-rg
+→ acrestudiantespaola123
+→ Repositories
+```
+
+---
+
+# 20. Habilitar usuario administrador del ACR
+
+Para que ACI pudiera descargar la imagen desde ACR de forma sencilla, se habilitó el usuario administrador:
+
+```powershell
+az acr update --name acrestudiantespaola123 --admin-enabled true
+```
+
+Luego se obtuvieron las credenciales:
+
+```powershell
+az acr credential show --name acrestudiantespaola123
+```
+
+De ahí se usaron:
+
+```txt
+username: acrestudiantespaola123
+password: value mostrado en passwords[0]
+```
+
+---
+
+# 21. Creación del contenedor en Azure Container Instances
+
+Antes de crear el contenedor, también fue necesario registrar el proveedor de ACI y esperar 10 minutos, hay que esperar a que este registro se complete para continuar:
+
+```powershell
+az provider register --namespace Microsoft.ContainerInstance
+```
+
+Y verificar:
+
+```powershell
+az provider show --namespace Microsoft.ContainerInstance --query "registrationState" --output tsv
+```
+
+Cuando el estado fue:
+
+```txt
+Registered
+```
+
+se pudo crear el contenedor.
+
+---
+
+# 22. Errores encontrados al crear ACI
+
+## Error 1: `InvalidOsType`
+
+Apareció:
+
+```txt
+InvalidOsType
+The 'osType' for container group '<null>' is invalid.
+The value must be one of 'Windows,Linux'.
+```
+
+Solución:
+
+Como el Dockerfile usa:
+
+```dockerfile
+FROM python:3.11-slim
+```
+
+la imagen es Linux. Por eso se agregó:
+
+```powershell
+--os-type Linux
+```
+
+---
+
+## Error 2: `ResourceRequestsNotSpecified`
+
+Apareció:
+
+```txt
+ResourceRequestsNotSpecified
+Both memory and CPU requests are required
+```
+
+Solución:
+
+Se agregaron recursos al comando:
+
+```powershell
+--cpu 1
+--memory 1.5
+```
+
+---
+
+# 23. Comando final para crear el contenedor en ACI
+
+El comando completo quedó con esta estructura:
+
+```powershell
+az container create `
+  --resource-group taller3-rg `
+  --name crud-estudiantes-container `
+  --image acrestudiantespaola123.azurecr.io/crud-estudiantes-api:v1 `
+  --registry-login-server acrestudiantespaola123.azurecr.io `
+  --registry-username acrestudiantespaola123 `
+  --registry-password "PASSWORD_DEL_ACR" `
+  --dns-name-label crud-estudiantes-paola123 `
+  --ports 8000 `
+  --os-type Linux `
+  --cpu 1 `
+  --memory 1.5 `
+  --environment-variables DB_SERVER="TU_SERVER" DB_NAME="TU_DB" DB_USER="TU_USER" DB_PASSWORD="TU_PASSWORD"
+```
+
+Donde se reemplazaron:
+
+```txt
+PASSWORD_DEL_ACR: contraseña del ACR.
+TU_SERVER: servidor de Azure SQL.
+TU_DB: nombre de la base de datos.
+TU_USER: usuario SQL.
+TU_PASSWORD: contraseña SQL.
+```
+
+---
+
+# 24. Ver el contenedor en Azure Portal
+
+Para verlo desde el portal:
+
+```txt
+Azure Portal
+→ Resource groups
+→ taller3-rg
+→ crud-estudiantes-container
+```
+
+También se puede buscar directamente:
+
+```txt
+Container instances
+→ crud-estudiantes-container
+```
+
+---
+
+# 25. Obtener la URL pública del contenedor (tambien se puede ver la URL desde Azure)
+
+Desde PowerShell:
+
+```powershell
+az container show `
+  --resource-group taller3-rg `
+  --name crud-estudiantes-container `
+  --query ipAddress.fqdn `
+  --output tsv
+```
+
+Esto devuelve algo como:
+
+```txt
+crud-estudiantes-paola123.centralus.azurecontainer.io
+```
+
+Entonces la API se abre con:
+
+```txt
+http://crud-estudiantes-paola123.centralus.azurecontainer.io:8000
+```
+
+Y la documentación de FastAPI:
+
+```txt
+http://crud-estudiantes-paola123.centralus.azurecontainer.io:8000/docs
+```
+
+Importante:
+
+```txt
+Usar http, no https.
+Agregar el puerto :8000.
+```
+
+---
+
+# 26. Obtener la URL desde Azure Portal
+
+También se puede obtener desde el portal:
+
+```txt
+Azure Portal
+→ Resource groups
+→ taller3-rg
+→ crud-estudiantes-container
+→ Overview
+→ FQDN
+```
+
+El valor del FQDN se copia y se usa así:
+
+```txt
+http://FQDN:8000
+```
+
+Ejemplo:
+
+```txt
+http://crud-estudiantes-paola123.centralus.azurecontainer.io:8000
+```
+
+---
+
+# 27. Prueba final desde ACI
+
+Desde la URL pública se probó:
+
+```txt
+GET /estudiantes
+POST /estudiantes
+PUT /estudiantes/{id}
+DELETE /estudiantes/{id}
+```
+
+Ejemplo de `POST`:
+
+```json
+{
+  "nombre": "Estudiante desde ACI",
+  "carrera": "Ingeniería de Software"
+}
+```
+
+Luego se verificó en Azure SQL Query Editor:
+
+```sql
+SELECT * FROM Estudiantes;
+```
+
+Si el registro creado desde ACI aparece en la tabla, significa que el contenedor desplegado en Azure está funcionando correctamente.
+
+---
+
+# 28. Cómo apagar el contenedor para no gastar crédito
+
+Para detener el contenedor desde PowerShell:
+
+```powershell
+az container stop `
+  --resource-group taller3-rg `
+  --name crud-estudiantes-container
+```
+
+Para verificar el estado:
+
+```powershell
+az container show `
+  --resource-group taller3-rg `
+  --name crud-estudiantes-container `
+  --query "instanceView.state" `
+  --output tsv
+```
+
+Debe salir:
+
+```txt
+Stopped
+```
+
+Para encenderlo nuevamente:
+
+```powershell
+az container start `
+  --resource-group taller3-rg `
+  --name crud-estudiantes-container
+```
+
+Desde el portal también se puede abrir el contenedor y usar los botones:
+
+```txt
+Start
+Stop
+Restart
+Delete
+```
+
+---
+
+# 29. Qué verificar al retomar el trabajo
+
+Cuando se quiera continuar el taller después de apagar el contenedor, se debe verificar:
+
+```powershell
+az account show --output table
+```
+
+Luego confirmar el ACR:
+
+```powershell
+az acr show --name acrestudiantespaola123 --resource-group taller3-rg --output table
+```
+
+Confirmar la imagen:
+
+```powershell
+az acr repository list --name acrestudiantespaola123 --output table
+```
+
+Confirmar el tag:
+
+```powershell
+az acr repository show-tags `
+  --name acrestudiantespaola123 `
+  --repository crud-estudiantes-api `
+  --output table
+```
+
+Confirmar estado del contenedor:
+
+```powershell
+az container show `
+  --resource-group taller3-rg `
+  --name crud-estudiantes-container `
+  --query "{Estado:instanceView.state, FQDN:ipAddress.fqdn}" `
+  --output table
+```
+
+Si está apagado:
+
+```powershell
+az container start `
+  --resource-group taller3-rg `
+  --name crud-estudiantes-container
+```
+
+---
+
+# 30. Resultado final del proyecto
+
+Al finalizar, el proyecto cumplió con los tres objetivos solicitados:
+
+## 1. Seleccionar una BD SQL y crear una BD
+
+Se creó una base de datos en Azure SQL Database y una tabla llamada `Estudiantes`.
+
+```sql
+CREATE TABLE Estudiantes (
+    id INT PRIMARY KEY IDENTITY(1,1),
+    nombre NVARCHAR(100),
+    carrera NVARCHAR(100)
+);
+```
+
+## 2. Crear un contenedor que haga CRUD a la BD
+
+Se desarrolló una API CRUD en Python con FastAPI, se conectó a Azure SQL mediante `pyodbc` y se empaquetó en una imagen Docker.
+
+## 3. Correr el contenedor en ACI usando imagen desde ACR
+
+La imagen Docker fue subida a Azure Container Registry y posteriormente Azure Container Instances ejecutó el contenedor bajando la imagen desde ACR.
+
+Imagen usada:
+
+```txt
+acrestudiantespaola123.azurecr.io/crud-estudiantes-api:v1
+```
+
+---
+
+# 31. Descripción para colocar en el informe
+
+Puedes usar este texto:
+
+> En este proyecto se desarrolló una API CRUD utilizando Python y FastAPI, conectada a una base de datos Azure SQL Database. La base de datos contiene una tabla llamada `Estudiantes`, sobre la cual se realizan operaciones de creación, consulta, actualización y eliminación de registros.
+>
+> Primero se probó la API de forma local para validar la conexión con Azure SQL. Luego, la aplicación fue empaquetada en una imagen Docker y probada localmente mediante Docker Desktop. Posteriormente, la imagen fue subida a Azure Container Registry, desde donde fue utilizada por Azure Container Instances para ejecutar el contenedor en la nube.
+>
+> Durante el desarrollo se resolvieron problemas relacionados con la instalación del driver ODBC, el registro de proveedores de Azure, la configuración del sistema operativo del contenedor y la asignación de recursos de CPU y memoria en ACI. Finalmente, se obtuvo una URL pública desde la cual se puede acceder a la API y probar sus endpoints mediante la interfaz automática de FastAPI.
+
+---
+
+# 32. Checklist final
+
+```txt
+[✓] Crear Resource Group
+[✓] Crear Azure SQL Database
+[✓] Crear tabla Estudiantes
+[✓] Configurar acceso de red a Azure SQL
+[✓] Crear API CRUD con FastAPI
+[✓] Crear archivo .env
+[✓] Instalar dependencias
+[✓] Probar API localmente
+[✓] Instalar ODBC Driver 18
+[✓] Probar conexión con Azure SQL
+[✓] Crear Dockerfile
+[✓] Crear imagen Docker
+[✓] Probar contenedor localmente
+[✓] Crear Azure Container Registry
+[✓] Registrar proveedor Microsoft.ContainerRegistry
+[✓] Subir imagen Docker a ACR
+[✓] Ver imagen en ACR
+[✓] Registrar proveedor Microsoft.ContainerInstance
+[✓] Crear Azure Container Instance
+[✓] Corregir osType con Linux
+[✓] Asignar CPU y memoria
+[✓] Obtener URL pública del contenedor
+[✓] Probar CRUD desde ACI
+[✓] Ver datos en Azure SQL Query Editor
+[✓] Apagar contenedor para ahorrar crédito
+```
+
+---
+
+# 33. Conclusión de la experiencia
+
+Este taller permitió comprender cómo se conectan varias herramientas de Azure dentro de una solución real. Se inició con una base de datos SQL en la nube, luego se creó una API CRUD funcional y finalmente se empaquetó en un contenedor Docker. Después, la imagen fue almacenada en Azure Container Registry y ejecutada en Azure Container Instances.
+
+La experiencia también permitió ver errores comunes al trabajar con Azure, como proveedores no registrados, falta de drivers ODBC, configuración incorrecta del sistema operativo del contenedor y falta de recursos asignados. Resolver estos errores ayudó a entender mejor cómo funcionan los servicios en la nube y cómo se conectan entre sí.
+
+En resumen, el proyecto demuestra una arquitectura básica pero completa de despliegue en la nube usando base de datos, API, contenedores, registro de imágenes y ejecución en Azure.
