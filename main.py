@@ -11,11 +11,7 @@ app = FastAPI(title="CRUD de Estudiantes con Azure SQL")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5500",  # Para el frontend local
-        "http://127.0.0.1:5500",  # También en caso de localhost
-        "https://frontestudiantespaola123.z13.web.core.windows.net"  # Para el frontend desplegado en Azure (si aplica)
-    ],
+    allow_origins=[*],
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
